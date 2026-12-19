@@ -78,6 +78,15 @@ def send_message(chat_id, text, parse_mode=None):
         payload["parse_mode"] = parse_mode
     return api_call("sendMessage", payload)
 
+def send_key(chat_id, label, key):
+    """Отправляем ключ в спойлере. Если Telegram отклоняет — отправляем обычным текстом."""
+    safe_k = escape_mdv2(key)
+    try:
+        return send_message(chat_id, f"🔑 {label}: ||{safe_k}||", parse_mode="MarkdownV2")
+    except Exception as e:
+        print("Ошибка отправки спойлера:", e)
+        return send_message(chat_id, f"🔑 {label}: {key}")
+
 def set_commands():
     commands = [
         {"command": "start", "description": "Запустить бота"},
@@ -122,8 +131,7 @@ def handle_message(msg):
         for _ in range(LAYERS):
             layer = encrypt_once(layer, key)
         send_message(chat_id, f"🔒 Зашифровано (3 слоя):\n{layer}")
-        safe_k = escape_mdv2(key)
-        send_message(chat_id, f"🔑 Ключ (100 знаков): ||{safe_k}||", parse_mode="MarkdownV2")
+        send_key(chat_id, "Ключ (100 знаков)", key)
         return
 
     if text.startswith("/enc"):
@@ -134,8 +142,7 @@ def handle_message(msg):
         key = gen_key(KEY_LEN_SINGLE)
         encrypted = encrypt_once(plain, key)
         send_message(chat_id, f"🔒 Зашифровано (1 слой):\n{encrypted}")
-        safe_k = escape_mdv2(key)
-        send_message(chat_id, f"🔑 Ключ (20 знаков): ||{safe_k}||", parse_mode="MarkdownV2")
+        send_key(chat_id, "Ключ (20 знаков)", key)
         return
 
     if text.startswith("/dec3"):
