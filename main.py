@@ -17,7 +17,9 @@ ssl._create_default_https_context = ssl._create_unverified_context
 TOKEN = os.environ.get("TOKEN", "ВСТАВЬ_ТОКЕН_ЗДЕСЬ")
 API_URL = f"https://api.telegram.org/bot{TOKEN}/"
 
-KEY_LEN = 20
+KEY_LEN_SINGLE = 20
+KEY_LEN_TRIPLE = 100
+LAYERS = 3
 
 # ==========================================
 # КРИПТО
@@ -25,7 +27,7 @@ KEY_LEN = 20
 def derive_key(password: str) -> bytes:
     return hashlib.sha256(password.encode("utf-8")).digest()
 
-def encrypt_text(plain: str, password: str) -> str:
+def encrypt_once(plain: str, password: str) -> str:
     key = derive_key(password)
     aes = AESGCM(key)
     nonce = os.urandom(12)
@@ -33,7 +35,7 @@ def encrypt_text(plain: str, password: str) -> str:
     blob = nonce + ct
     return base64.urlsafe_b64encode(blob).decode("ascii")
 
-def decrypt_text(token: str, password: str):
+def decrypt_once(token: str, password: str):
     try:
         blob = base64.urlsafe_b64decode(token.encode("ascii"))
         nonce = blob[:12]
@@ -45,12 +47,12 @@ def decrypt_text(token: str, password: str):
     except Exception:
         return None
 
-def gen_key(length=KEY_LEN):
+def gen_key(length):
     alphabet = string.ascii_letters + string.digits
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 # ==========================================
-# MARKDOWNV2 ЭКРАНИРОВАНИЕ
+# MARKDOWNV2
 # ==========================================
 MDV2_SPECIAL = r'_*[]()~`>#+-=|{}.!'
 
@@ -76,6 +78,17 @@ def send_message(chat_id, text, parse_mode=None):
         payload["parse_mode"] = parse_mode
     return api_call("sendMessage", payload)
 
+def set_commands():
+    commands = [
+        {"command": "start", "description": "Запустить бота"},
+        {"command": "help", "description": "Список команд"},
+        {"command": "enc", "description": "Зашифровать (1 слой, ключ 20)"},
+        {"command": "enc3", "description": "Зашифровать (3 слоя, ключ 100)"},
+        {"command": "dec", "description": "Расшифровать (1 слой)"},
+        {"command": "dec3", "description": "Расшифровать (3 слоя)"},
+    ]
+    api_call("setMyCommands", {"commands": commands})
+
 # ==========================================
 # ОБРАБОТКА
 # ==========================================
@@ -87,13 +100,30 @@ def handle_message(msg):
 
     if text in ("/start", "/help"):
         send_message(chat_id,
-            "🔐 Шифровальщик с одноразовым ключом\n\n"
+            "🔐 Шифровальщик (AES-256-GCM)\n\n"
             "Команды:\n"
-            "/enc <текст> — зашифровать\n"
-            "/dec <шифр> <ключ> — расшифровать\n"
+            "/enc <текст> — 1 слой, ключ 20 знаков\n"
+            "/enc3 <текст> — 3 слоя, ключ 100 знаков\n"
+            "/dec <шифр> <ключ> — расшифровать 1 слой\n"
+            "/dec3 <шифр> <ключ> — расшифровать 3 слоя\n"
             "/help — подсказка\n\n"
-            "После /enc бот пришлёт шифр и ключ в спойлере (нажми на ||...||, чтобы увидеть)."
+            "После /enc бот пришлёт шифр и ключ (спойлер).\n"
+            "После /enc3 — шифр и один ключ 100 знаков (спойлер)."
         )
+        return
+
+    if text.startswith("/enc3"):
+        plain = text.replace("/enc3", "", 1).strip()
+        if not plain:
+            send_message(chat_id, "Напиши так: /enc3 Привет, мир!")
+            return
+        key = gen_key(KEY_LEN_TRIPLE)
+        layer = plain
+        for _ in range(LAYERS):
+            layer = encrypt_once(layer, key)
+        send_message(chat_id, f"🔒 Зашифровано (3 слоя):\n{layer}")
+        safe_k = escape_mdv2(key)
+        send_message(chat_id, f"🔑 Ключ (100 знаков): ||{safe_k}||", parse_mode="MarkdownV2")
         return
 
     if text.startswith("/enc"):
@@ -101,12 +131,28 @@ def handle_message(msg):
         if not plain:
             send_message(chat_id, "Напиши так: /enc Привет, мир!")
             return
-        key = gen_key()
-        encrypted = encrypt_text(plain, key)
-        send_message(chat_id, f"🔒 Зашифровано:\n{encrypted}")
-        # Ключ в спойлере (MarkdownV2)
-        safe_key = escape_mdv2(key)
-        send_message(chat_id, f"🔑 Ключ: ||{safe_key}||", parse_mode="MarkdownV2")
+        key = gen_key(KEY_LEN_SINGLE)
+        encrypted = encrypt_once(plain, key)
+        send_message(chat_id, f"🔒 Зашифровано (1 слой):\n{encrypted}")
+        safe_k = escape_mdv2(key)
+        send_message(chat_id, f"🔑 Ключ (20 знаков): ||{safe_k}||", parse_mode="MarkdownV2")
+        return
+
+    if text.startswith("/dec3"):
+        arg = text.replace("/dec3", "", 1).strip()
+        parts = arg.split(" ", 1)
+        if len(parts) < 2:
+            send_message(chat_id, "Напиши так: /dec3 <шифр> <ключ>")
+            return
+        token, key = parts[0], parts[1]
+
+        layer = token
+        for _ in range(LAYERS):
+            layer = decrypt_once(layer, key)
+            if layer is None:
+                send_message(chat_id, "❌ Не удалось расшифровать один из слоёв. Проверь ключ.")
+                return
+        send_message(chat_id, f"🔓 Расшифровано (3 слоя):\n{layer}")
         return
 
     if text.startswith("/dec"):
@@ -116,11 +162,11 @@ def handle_message(msg):
             send_message(chat_id, "Напиши так: /dec <шифр> <ключ>")
             return
         token, key = parts[0], parts[1]
-        plain = decrypt_text(token, key)
+        plain = decrypt_once(token, key)
         if plain is None:
             send_message(chat_id, "❌ Не удалось расшифровать: неверный ключ или повреждённый шифр.")
         else:
-            send_message(chat_id, f"🔓 Расшифровано:\n{plain}")
+            send_message(chat_id, f"🔓 Расшифровано (1 слой):\n{plain}")
         return
 
     send_message(chat_id, "Не понял команду. Напиши /help.")
@@ -163,7 +209,8 @@ threading.Thread(target=self_ping, daemon=True).start()
 # ==========================================
 # ЗАПУСК
 # ==========================================
-print("🚀 Шифровальщик (спойлер-ключ) запущен...")
+set_commands()
+print("🚀 Шифровальщик (1 слой / 20, 3 слоя / 100) запущен...")
 last_update_id = 0
 
 while True:
