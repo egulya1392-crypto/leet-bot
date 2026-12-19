@@ -52,14 +52,6 @@ def gen_key(length):
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 # ==========================================
-# MARKDOWNV2
-# ==========================================
-MDV2_SPECIAL = r'_*[]()~`>#+-=|{}.!'
-
-def escape_mdv2(text: str) -> str:
-    return ''.join('\\' + ch if ch in MDV2_SPECIAL else ch for ch in text)
-
-# ==========================================
 # TELEGRAM API
 # ==========================================
 def api_call(method, data=None):
@@ -78,23 +70,22 @@ def send_message(chat_id, text, parse_mode=None):
         payload["parse_mode"] = parse_mode
     return api_call("sendMessage", payload)
 
-def send_key(chat_id, label, key):
-    """Отправляем ключ в спойлере. Если Telegram отклоняет — отправляем обычным текстом."""
-    safe_k = escape_mdv2(key)
-    try:
-        return send_message(chat_id, f"🔑 {label}: ||{safe_k}||", parse_mode="MarkdownV2")
-    except Exception as e:
-        print("Ошибка отправки спойлера:", e)
-        return send_message(chat_id, f"🔑 {label}: {key}")
+def send_key_html(chat_id, label, key):
+    text = f"🔑 {label}: <tg-spoiler>{key}</tg-spoiler>"
+    return send_message(chat_id, text, parse_mode="HTML")
 
 def set_commands():
+    # Неразрывный пробел в конце описания — Telegram не отправляет команду сразу,
+    # а вставляет её в поле ввода, чтобы можно было дописать аргумент.
+    NBSP = "\u00A0"
     commands = [
         {"command": "start", "description": "Запустить бота"},
         {"command": "help", "description": "Список команд"},
-        {"command": "enc", "description": "Зашифровать (1 слой, ключ 20)"},
-        {"command": "enc3", "description": "Зашифровать (3 слоя, ключ 100)"},
-        {"command": "dec", "description": "Расшифровать (1 слой)"},
-        {"command": "dec3", "description": "Расшифровать (3 слоя)"},
+        {"command": "enc", "description": "Зашифровать 1 слой (ключ 20)" + NBSP},
+        {"command": "enc3", "description": "Зашифровать 3 слоя (ключ 100)" + NBSP},
+        {"command": "dec", "description": "Расшифровать 1 слой" + NBSP},
+        {"command": "dec3", "description": "Расшифровать 3 слоя" + NBSP},
+        {"command": "key", "description": "Сгенерировать ключ 100 знаков" + NBSP},
     ]
     api_call("setMyCommands", {"commands": commands})
 
@@ -115,10 +106,16 @@ def handle_message(msg):
             "/enc3 <текст> — 3 слоя, ключ 100 знаков\n"
             "/dec <шифр> <ключ> — расшифровать 1 слой\n"
             "/dec3 <шифр> <ключ> — расшифровать 3 слоя\n"
-            "/help — подсказка\n\n"
+            "/key — сгенерировать 100-значный ключ\n\n"
             "После /enc бот пришлёт шифр и ключ (спойлер).\n"
-            "После /enc3 — шифр и один ключ 100 знаков (спойлер)."
+            "После /enc3 — шифр и один ключ 100 знаков (спойлер).\n"
+            "Ключ скрыт под спойлером — нажми, чтобы увидеть."
         )
+        return
+
+    if text == "/key":
+        key = gen_key(KEY_LEN_TRIPLE)
+        send_key_html(chat_id, "Новый ключ (100 знаков)", key)
         return
 
     if text.startswith("/enc3"):
@@ -131,7 +128,7 @@ def handle_message(msg):
         for _ in range(LAYERS):
             layer = encrypt_once(layer, key)
         send_message(chat_id, f"🔒 Зашифровано (3 слоя):\n{layer}")
-        send_key(chat_id, "Ключ (100 знаков)", key)
+        send_key_html(chat_id, "Ключ (100 знаков)", key)
         return
 
     if text.startswith("/enc"):
@@ -142,7 +139,7 @@ def handle_message(msg):
         key = gen_key(KEY_LEN_SINGLE)
         encrypted = encrypt_once(plain, key)
         send_message(chat_id, f"🔒 Зашифровано (1 слой):\n{encrypted}")
-        send_key(chat_id, "Ключ (20 знаков)", key)
+        send_key_html(chat_id, "Ключ (20 знаков)", key)
         return
 
     if text.startswith("/dec3"):
@@ -217,7 +214,7 @@ threading.Thread(target=self_ping, daemon=True).start()
 # ЗАПУСК
 # ==========================================
 set_commands()
-print("🚀 Шифровальщик (1 слой / 20, 3 слоя / 100) запущен...")
+print("🚀 Шифровальщик (все команды в меню, HTML-спойлер) запущен...")
 last_update_id = 0
 
 while True:
