@@ -20,7 +20,7 @@ API_URL = f"https://api.telegram.org/bot{TOKEN}/"
 KEY_LEN = 20
 
 # ==========================================
-# КРИПТО (AES-256-GCM)
+# КРИПТО
 # ==========================================
 def derive_key(password: str) -> bytes:
     return hashlib.sha256(password.encode("utf-8")).digest()
@@ -50,6 +50,14 @@ def gen_key(length=KEY_LEN):
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 # ==========================================
+# MARKDOWNV2 ЭКРАНИРОВАНИЕ
+# ==========================================
+MDV2_SPECIAL = r'_*[]()~`>#+-=|{}.!'
+
+def escape_mdv2(text: str) -> str:
+    return ''.join('\\' + ch if ch in MDV2_SPECIAL else ch for ch in text)
+
+# ==========================================
 # TELEGRAM API
 # ==========================================
 def api_call(method, data=None):
@@ -62,8 +70,11 @@ def api_call(method, data=None):
     with urllib.request.urlopen(req, timeout=35) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
-def send_message(chat_id, text):
-    return api_call("sendMessage", {"chat_id": chat_id, "text": text})
+def send_message(chat_id, text, parse_mode=None):
+    payload = {"chat_id": chat_id, "text": text}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+    return api_call("sendMessage", payload)
 
 # ==========================================
 # ОБРАБОТКА
@@ -81,10 +92,7 @@ def handle_message(msg):
             "/enc <текст> — зашифровать\n"
             "/dec <шифр> <ключ> — расшифровать\n"
             "/help — подсказка\n\n"
-            "После /enc бот пришлёт:\n"
-            "🔒 <шифр>\n"
-            "🔑 Ключ: ||<20 знаков>|| (спойлер — нажми, чтобы увидеть)\n\n"
-            "Ключ одноразовый: без него расшифровать нельзя."
+            "После /enc бот пришлёт шифр и ключ в спойлере (нажми на ||...||, чтобы увидеть)."
         )
         return
 
@@ -96,7 +104,9 @@ def handle_message(msg):
         key = gen_key()
         encrypted = encrypt_text(plain, key)
         send_message(chat_id, f"🔒 Зашифровано:\n{encrypted}")
-        send_message(chat_id, f"🔑 Ключ: ||{key}||")
+        # Ключ в спойлере (MarkdownV2)
+        safe_key = escape_mdv2(key)
+        send_message(chat_id, f"🔑 Ключ: ||{safe_key}||", parse_mode="MarkdownV2")
         return
 
     if text.startswith("/dec"):
@@ -153,7 +163,7 @@ threading.Thread(target=self_ping, daemon=True).start()
 # ==========================================
 # ЗАПУСК
 # ==========================================
-print("🚀 Шифровальщик (одноразовый ключ в спойлере) запущен...")
+print("🚀 Шифровальщик (спойлер-ключ) запущен...")
 last_update_id = 0
 
 while True:
