@@ -5,6 +5,7 @@ import time
 import ssl
 import os
 import threading
+import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ssl._create_default_https_context = ssl._create_unverified_context
@@ -13,7 +14,37 @@ TOKEN = os.environ.get("TOKEN", "ВСТАВЬ_ТОКЕН_ЗДЕСЬ")
 API_URL = f"https://api.telegram.org/bot{TOKEN}/"
 
 # ==========================================
-# ТАБЛИЦА ЗАМЕН (ВСЕ СИМВОЛЫ)
+# БАЗА ДАННЫХ (история шифровок)
+# ==========================================
+conn = sqlite3.connect("leet_history.db", check_same_thread=False)
+cursor = conn.cursor()
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS history (
+    chat_id TEXT,
+    coded TEXT,
+    original TEXT,
+    created TEXT,
+    PRIMARY KEY (chat_id, coded)
+)
+""")
+conn.commit()
+
+def save_history(chat_id, coded, original):
+    created = time.strftime("%Y-%m-%d %H:%M:%S")
+    cursor.execute("""
+        INSERT INTO history (chat_id, coded, original, created)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(chat_id, coded) DO UPDATE SET original=?, created=?
+    """, (chat_id, coded, original, created, original, created))
+    conn.commit()
+
+def find_history(chat_id, coded):
+    cursor.execute("SELECT original FROM history WHERE chat_id=? AND coded=?", (chat_id, coded))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+# ==========================================
+# ТАБЛИЦА ЗАМЕН
 # ==========================================
 MAP = {
     'a': '@', 'b': '8', 'c': '(', 'd': '|)', 'e': '3', 'f': '|=',
@@ -54,19 +85,11 @@ MAP = {
     '`': "'",
 }
 
-# ==========================================
-# ОБРАТНАЯ ТАБЛИЦА (для /unleet)
-# ==========================================
 def build_reverse_map():
     rev = {}
     for original, coded in MAP.items():
-        # Для декодирования предпочитаем варианты с минимальной длиной
-        # (например, '3' -> 'e', а не 'ё')
         if coded not in rev:
             rev[coded] = original
-        else:
-            # Если символ уже занят, оставляем первый (обычно более вероятный)
-            pass
     return rev
 
 REV_MAP = build_reverse_map()
@@ -74,40 +97,28 @@ REV_MAP = build_reverse_map()
 def leet_all(text):
     result = []
     for ch in text:
-        if ch in MAP:
-            result.append(MAP[ch])
-        else:
-            result.append('•')
+        result.append(MAP.get(ch, '•'))
     return ''.join(result)
 
-def unleet_all(text):
-    """
-    Жадный декодер: идём по строке слева направо,
-    пытаемся найти самый длинный ключ в REV_MAP.
-    Это не идеально, но для простых слов работает.
-    """
+def unleet_greedy(text):
     result = []
     i = 0
     n = len(text)
-
-    # Сортируем коды по длине (длинные сначала)
     sorted_codes = sorted(REV_MAP.keys(), key=len, reverse=True)
-
+    matched_all = True
     while i < n:
-        matched = False
+        found = False
         for code in sorted_codes:
             if text.startswith(code, i):
                 result.append(REV_MAP[code])
                 i += len(code)
-                matched = True
+                found = True
                 break
-        if not matched:
-            # Неизвестный символ — оставляем как есть
+        if not found:
             result.append(text[i])
             i += 1
-
-    decoded = ''.join(result)
-    return decoded, matched
+            matched_all = False
+    return ''.join(result), matched_all
 
 # ==========================================
 # TELEGRAM API
@@ -141,7 +152,7 @@ def handle_message(msg):
             "Пробелы станут `_`, цифры — буквами, знаки — символами.\n\n"
             "Команды:\n"
             "/leet текст — зашифровать\n"
-            "/unleet текст — попытаться расшифровать\n"
+            "/unleet текст — расшифровать (точно, если слово уже шифровалось)\n"
             "/help — эта подсказка"
         )
         return
@@ -151,7 +162,9 @@ def handle_message(msg):
         if not arg:
             send_message(chat_id, "Напиши так: /leet password")
             return
-        send_message(chat_id, "🔐 " + leet_all(arg))
+        coded = leet_all(arg)
+        save_history(chat_id, coded, arg)
+        send_message(chat_id, "🔐 " + coded)
         return
 
     if text.startswith("/unleet"):
@@ -159,29 +172,35 @@ def handle_message(msg):
         if not arg:
             send_message(chat_id, "Напиши так: /unleet <зашифрованный текст>")
             return
-        decoded, ok = unleet_all(arg)
+
+        exact = find_history(chat_id, arg)
+        if exact:
+            send_message(chat_id, "🔓 Точная расшифровка:\n" + exact)
+            return
+
+        decoded, ok = unleet_greedy(arg)
         if ok:
-            send_message(chat_id, "🔓 Расшифровка (возможна неточность):\n" + decoded)
+            send_message(chat_id, "🔓 Расшифровка (приблизительно, точной записи нет):\n" + decoded)
         else:
-            send_message(chat_id, "🔓 Расшифровка:\n" + decoded + "\n\n⚠️ Не все символы распознаны — leet-замены неоднозначны.")
+            send_message(chat_id, "🔓 Расшифровка (приблизительно, есть нераспознанные символы):\n" + decoded)
         return
 
     if text.startswith("/"):
         send_message(chat_id, "Неизвестная команда. Напиши /help.")
         return
 
-    # Любой текст тоже шифруем
-    send_message(chat_id, "🔐 " + leet_all(text))
+    coded = leet_all(text)
+    save_history(chat_id, coded, text)
+    send_message(chat_id, "🔐 " + coded)
 
 # ==========================================
-# HTTP-СЕРВЕР ДЛЯ RENDER
+# HTTP-СЕРВЕР
 # ==========================================
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"Leet bot is running!")
-
     def log_message(self, format, *args):
         pass
 
@@ -212,7 +231,7 @@ threading.Thread(target=self_ping, daemon=True).start()
 # ==========================================
 # ЗАПУСК
 # ==========================================
-print("🚀 Leet-бот (ALL SYMBOLS + UNLEET) запущен...")
+print("🚀 Leet-бот (точная история) запущен...")
 last_update_id = 0
 
 while True:
